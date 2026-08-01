@@ -12,6 +12,13 @@
   <link rel="apple-touch-icon" href="/favicon-180.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png">
 
+  <!-- PWA -->
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#2952E3">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="PaperVault">
+
   <!-- Open Graph / social preview -->
   <meta property="og:title" content="PaperVault — Dashboard" />
   <meta property="og:description" content="Access your purchased past questions and exam prep content on PaperVault." />
@@ -6651,6 +6658,22 @@ function submitSupportForm(){
   document.addEventListener('keydown', function(e){
     if(e.key==='Escape'){ closeTerms(); }
   });
+</script>
+
+<script>
+  /* ----------------------------------------------------------
+     PWA: service worker registration
+     Only registers the app-shell caching layer (offline load,
+     installability). PDF/document caching is intentionally NOT
+     part of this yet — see sw.js for why.
+  ---------------------------------------------------------- */
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(err => {
+        console.warn('Service worker registration failed:', err);
+      });
+    });
+  }
 </script>
 
 </body>
