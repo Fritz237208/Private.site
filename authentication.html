@@ -713,7 +713,22 @@
   /* ─── SUPABASE CLIENT ─────────────────────────────────────────────── */
   const SUPABASE_URL      = 'https://holrvftsfzacydkoxagd.supabase.co';
   const SUPABASE_ANON_KEY = 'sb_publishable_XPEr2Xz5yeB3DI3FX_KORQ_XiqzvH_o';
-  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+/* Auth storage that honours "Remember me": when the flag is '0' the login lives
+   only in sessionStorage (gone when the tab/browser closes); otherwise it is
+   kept in localStorage exactly as before. Existing logins keep working. */
+const pvAuthStorage = {
+  _persist(){ try { return localStorage.getItem('pv_remember') !== '0'; } catch(e){ return true; } },
+  getItem(k){ try { return sessionStorage.getItem(k) ?? localStorage.getItem(k); } catch(e){ return null; } },
+  setItem(k,v){
+    try {
+      if (this._persist()) { localStorage.setItem(k,v); sessionStorage.removeItem(k); }
+      else { sessionStorage.setItem(k,v); localStorage.removeItem(k); }
+    } catch(e){}
+  },
+  removeItem(k){ try { localStorage.removeItem(k); sessionStorage.removeItem(k); } catch(e){} }
+};
+  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { storage: pvAuthStorage } });
 
   // Single source of truth for where a signed-in user lands.
   // Update this in one place if the dashboard filename ever changes.
@@ -833,6 +848,7 @@
 
     setLoading('signup', true);
 
+    try { localStorage.removeItem('pv_remember'); } catch(e){}
     const { data, error } = await sb.auth.signUp({
       email,
       password: pw,
@@ -881,6 +897,7 @@
 
     setLoading('login', true);
 
+    try { localStorage.setItem('pv_remember', document.getElementById('li-remember').checked ? '1' : '0'); } catch(e){}
     const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
 
     setLoading('login', false);
@@ -922,6 +939,7 @@
 
   /* ─── GOOGLE ──────────────────────────────────────────────────────── */
   async function handleGoogle(action) {
+    try { localStorage.removeItem('pv_remember'); } catch(e){}
     const { error } = await sb.auth.signInWithOAuth({
       provider: 'google',
       options: {
