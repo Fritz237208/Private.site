@@ -468,7 +468,7 @@
     .stat-value { font-size: 18px; }
   }
 </style>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.min.js"></script>
 </head>
 <body>
 
@@ -908,6 +908,14 @@ const SUPABASE_URL      = 'https://holrvftsfzacydkoxagd.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_XPEr2Xz5yeB3DI3FX_KORQ_XiqzvH_o';
 var supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
+/* Escape text before it goes into innerHTML templates (stops stored XSS from
+   user-controlled fields such as full_name / momo_name). */
+function esc(v){
+  return String(v == null ? '' : v)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
 /* Login now happens directly on this page (see access-gate below) —
    no more redirecting out to a separate authentication.html. */
 
@@ -928,10 +936,6 @@ async function checkAdminAndEnter(session){
     .single();
 
   if (error || !profile || !profile.is_admin) {
-    // Debug hook — kept intentionally for future troubleshooting.
-    // Shows exactly what Supabase returned when an admin check fails.
-    console.log('ADMIN CHECK DEBUG', { session_user_id: session.user.id, error, profile });
-    window._lastAdminCheckDebug = { session_user_id: session.user.id, error, profile };
     await supabase.auth.signOut();
     return false;
   }
@@ -968,7 +972,7 @@ async function handleAdminLogin(e){
       return false;
     }
     const ok = await checkAdminAndEnter(data.session);
-    if (!ok) showLoginForm("This account doesn't have admin access. [debug: " + JSON.stringify(window._lastAdminCheckDebug) + "]");
+    if (!ok) showLoginForm("This account doesn't have admin access.");
   } catch(e){
     console.error(e);
     showLoginForm('Something went wrong. Try again.');
@@ -983,7 +987,7 @@ async function handleAdminLogin(e){
   if (!session) { showLoginForm(); return; }
 
   const ok = await checkAdminAndEnter(session);
-  if (!ok) showLoginForm("This account doesn't have admin access. [debug: " + JSON.stringify(window._lastAdminCheckDebug) + "]");
+  if (!ok) showLoginForm("This account doesn't have admin access.");
 })();
 
 /* ============================================================
@@ -1202,15 +1206,15 @@ const db = {
   },
 
   async getReferralContext(userId){
-    // Earnings-to-date and amount already withdrawn, for the confirmation modal
-    const { data: refs } = await supabase
-      .from('referrals').select('earned').eq('referrer_id', userId).gt('earned', 0);
-    const earnings = (refs || []).reduce((sum, r) => sum + r.earned, 0);
-
-    const { data: paid } = await supabase
-      .from('payment_transactions').select('amount')
-      .eq('user_id', userId).eq('type', 'withdrawal').eq('status', 'successful');
-    const prevWithdrawn = (paid || []).reduce((sum, r) => sum + r.amount, 0);
+    // Earnings-to-date and amount already withdrawn, for the confirmation modal.
+    // Neither query depends on the other, so run them together.
+    const [refsRes, paidRes] = await Promise.all([
+      supabase.from('referrals').select('earned').eq('referrer_id', userId).gt('earned', 0),
+      supabase.from('payment_transactions').select('amount')
+        .eq('user_id', userId).eq('type', 'withdrawal').eq('status', 'successful'),
+    ]);
+    const earnings = (refsRes.data || []).reduce((sum, r) => sum + r.earned, 0);
+    const prevWithdrawn = (paidRes.data || []).reduce((sum, r) => sum + r.amount, 0);
 
     return { earnings, prevWithdrawn };
   },
@@ -1240,36 +1244,37 @@ const db = {
   },
 
   async getDashboardStats(){
-    const { count: totalUsers, error: uErr } = await supabase
-      .from('profiles').select('id', { count: 'exact', head: true });
-    if (uErr) throw uErr;
-
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
 
-    const { data: monthTx, error: mErr } = await supabase
-      .from('payment_transactions')
-      .select('amount')
-      .eq('type', 'subscription').eq('status', 'successful')
-      .gte('created_at', monthStart);
-    if (mErr) throw mErr;
-    const monthRevenue = monthTx.reduce((s, t) => s + t.amount, 0);
+    // These four queries don't depend on each other, so run them together
+    // instead of waiting for each one before starting the next — this was
+    // the main cause of the admin panel feeling slow to load.
+    const [usersRes, monthTxRes, activeSubsRes, pendingRes] = await Promise.all([
+      supabase.from('profiles').select('id', { count: 'exact', head: true }),
+      supabase.from('payment_transactions').select('amount')
+        .eq('type', 'subscription').eq('status', 'successful')
+        .gte('created_at', monthStart),
+      supabase.from('payment_transactions').select('user_id, expires_at')
+        .eq('type', 'subscription').eq('status', 'successful'),
+      supabase.from('payment_transactions').select('amount')
+        .eq('type', 'withdrawal').eq('status', 'pending'),
+    ]);
 
-    const { data: activeSubs, error: sErr } = await supabase
-      .from('payment_transactions')
-      .select('user_id, expires_at')
-      .eq('type', 'subscription').eq('status', 'successful');
-    if (sErr) throw sErr;
+    if (usersRes.error) throw usersRes.error;
+    if (monthTxRes.error) throw monthTxRes.error;
+    if (activeSubsRes.error) throw activeSubsRes.error;
+    if (pendingRes.error) throw pendingRes.error;
+
+    const totalUsers = usersRes.count;
+    const monthRevenue = monthTxRes.data.reduce((s, t) => s + t.amount, 0);
+
     const activeUserIds = new Set();
-    activeSubs.forEach(s => {
+    activeSubsRes.data.forEach(s => {
       if (!s.expires_at || new Date(s.expires_at) > now) activeUserIds.add(s.user_id);
     });
 
-    const { data: pending, error: pErr } = await supabase
-      .from('payment_transactions')
-      .select('amount')
-      .eq('type', 'withdrawal').eq('status', 'pending');
-    if (pErr) throw pErr;
+    const pending = pendingRes.data;
     const pendingTotal = pending.reduce((s, t) => s + t.amount, 0);
 
     return {
@@ -1372,22 +1377,27 @@ const db = {
   },
 
   async getUserDetail(userId){
-    const { data: profile, error: pErr } = await supabase
-      .from('profiles').select('*').eq('id', userId).single();
-    if (pErr) throw pErr;
+    // None of these four lookups depend on each other, so run them together
+    // instead of one after another.
+    const [profileRes, subsRes, referralCtx, referralCountRes] = await Promise.all([
+      supabase.from('profiles').select('*').eq('id', userId).single(),
+      supabase.from('payment_transactions').select('expires_at')
+        .eq('user_id', userId).eq('type', 'subscription').eq('status', 'successful'),
+      this.getReferralContext(userId),
+      supabase.from('referrals').select('id', { count: 'exact', head: true }).eq('referrer_id', userId),
+    ]);
 
-    const { data: subs } = await supabase
-      .from('payment_transactions').select('expires_at')
-      .eq('user_id', userId).eq('type', 'subscription').eq('status', 'successful');
+    if (profileRes.error) throw profileRes.error;
+    const profile = profileRes.data;
+
+    const subs = subsRes.data;
     const now = new Date();
     const active = (subs || []).some(s => !s.expires_at || new Date(s.expires_at) > now);
     const soonestExpiry = (subs || [])
       .map(s => s.expires_at).filter(Boolean).sort().pop();
 
-    const { earnings, prevWithdrawn } = await this.getReferralContext(userId);
-
-    const { count: referralCount } = await supabase
-      .from('referrals').select('id', { count: 'exact', head: true }).eq('referrer_id', userId);
+    const { earnings, prevWithdrawn } = referralCtx;
+    const referralCount = referralCountRes.count;
 
     return {
       profile,
@@ -1425,7 +1435,7 @@ async function init(){
 async function populateSchoolSelects(){
   const schools = await db.getSchools();
   _schoolIdMap = Object.fromEntries(schools.map(s => [s.name, s.id]));
-  const optionsHtml = schools.map(s => `<option value="${s.name}">${s.name}</option>`).join('');
+  const optionsHtml = schools.map(s => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
 
   document.getElementById('q-filter-school').innerHTML = '<option value="">All Schools</option>' + optionsHtml;
   document.getElementById('q-school').innerHTML = '<option value="">Select school…</option>' + optionsHtml;
@@ -1436,7 +1446,7 @@ async function loadDepartmentsInto(selectId, schoolName, currentValue){
   const schoolId = _schoolIdMap[schoolName];
   const depts = await db.getDepartmentsBySchool(schoolId);
   const placeholder = selectId === 'q-filter-dept' ? 'All Depts' : 'Select department…';
-  select.innerHTML = `<option value="">${placeholder}</option>` + depts.map(d => `<option value="${d.name}">${d.name}</option>`).join('');
+  select.innerHTML = `<option value="">${placeholder}</option>` + depts.map(d => `<option value="${esc(d.name)}">${esc(d.name)}</option>`).join('');
   if (currentValue) select.value = currentValue;
 }
 
@@ -1547,8 +1557,8 @@ function paintUsers(){
 
   document.getElementById('users-table-body').innerHTML = filtered.map(u => `
     <tr>
-      <td><div class="user-cell"><div class="user-avatar">${u.initials}</div><div><div class="user-name">${u.name}</div><div class="user-email">${u.email}</div></div></div></td>
-      <td>${u.phone}</td><td>${u.joined}</td>
+      <td><div class="user-cell"><div class="user-avatar">${esc(u.initials)}</div><div><div class="user-name">${esc(u.name)}</div><div class="user-email">${esc(u.email)}</div></div></div></td>
+      <td>${esc(u.phone)}</td><td>${esc(u.joined)}</td>
       <td><span class="chip ${u.plan === 'pro' ? 'subscribed' : 'free'}">${u.plan === 'pro' ? 'Pro' : 'Free'}</span></td>
       <td>${u.subEnds}</td>
       <td><button class="btn btn-ghost btn-sm" onclick="openUserDetail('${u.id}')">View</button></td>
@@ -1558,12 +1568,12 @@ function paintUsers(){
   document.getElementById('users-mobile-list').innerHTML = filtered.map(u => `
     <div class="m-card">
       <div class="m-card-top">
-        <div class="m-card-user"><div class="user-avatar">${u.initials}</div><div><div class="m-card-name">${u.name}</div><div class="m-card-sub">${u.email}</div></div></div>
+        <div class="m-card-user"><div class="user-avatar">${esc(u.initials)}</div><div><div class="m-card-name">${esc(u.name)}</div><div class="m-card-sub">${esc(u.email)}</div></div></div>
         <span class="chip ${u.plan === 'pro' ? 'subscribed' : 'free'}">${u.plan === 'pro' ? 'Pro' : 'Free'}</span>
       </div>
       <div class="m-card-meta">
-        <div class="m-meta-item">Phone <span>${u.phone}</span></div>
-        <div class="m-meta-item">Joined <span>${u.joined}</span></div>
+        <div class="m-meta-item">Phone <span>${esc(u.phone)}</span></div>
+        <div class="m-meta-item">Joined <span>${esc(u.joined)}</span></div>
         <div class="m-meta-item">Sub Ends <span>${u.subEnds}</span></div>
       </div>
       <div class="m-card-actions"><button class="btn btn-ghost btn-sm" style="flex:1;" onclick="openUserDetail('${u.id}')">View Profile</button></div>
@@ -1615,9 +1625,9 @@ async function renderWithdrawals() {
 
   document.getElementById('pending-withdrawals-body').innerHTML = pending.length === 0 ? emptyPending : pending.map(w => `
     <tr>
-      <td><div class="user-cell"><div class="user-avatar">${w.initials}</div><div class="user-name">${w.name}</div></div></td>
+      <td><div class="user-cell"><div class="user-avatar">${esc(w.initials)}</div><div class="user-name">${esc(w.name)}</div></div></td>
       <td><b>${w.amount.toLocaleString()} FCFA</b></td>
-      <td>${w.phone}</td><td>${w.provider}</td><td>${w.date}</td>
+      <td>${esc(w.phone)}</td><td>${w.provider}</td><td>${w.date}</td>
       <td><span class="chip pending">Pending</span></td>
       <td><button class="btn btn-primary btn-sm" onclick="openWithdrawalModal('${w.id}')">Review</button></td>
     </tr>
@@ -1628,13 +1638,13 @@ async function renderWithdrawals() {
     : pending.map(w => `
       <div class="m-card">
         <div class="m-card-top">
-          <div class="m-card-user"><div class="user-avatar">${w.initials}</div><div><div class="m-card-name">${w.name}</div><div class="m-card-sub">${w.date}</div></div></div>
+          <div class="m-card-user"><div class="user-avatar">${esc(w.initials)}</div><div><div class="m-card-name">${esc(w.name)}</div><div class="m-card-sub">${w.date}</div></div></div>
           <span class="chip pending">Pending</span>
         </div>
         <div class="m-card-meta">
           <div class="m-meta-item">Amount <span>${w.amount.toLocaleString()} FCFA</span></div>
           <div class="m-meta-item">Provider <span>${w.provider}</span></div>
-          <div class="m-meta-item">Phone <span>${w.phone}</span></div>
+          <div class="m-meta-item">Phone <span>${esc(w.phone)}</span></div>
         </div>
         <div class="m-card-actions">
           <button class="btn btn-primary btn-sm" style="flex:1;" onclick="openWithdrawalModal('${w.id}')">Review Request</button>
@@ -1646,9 +1656,9 @@ async function renderWithdrawals() {
     ? `<tr><td colspan="6"><div class="empty-state"><p>No completed withdrawals yet</p></div></td></tr>`
     : completed.map(w => `
       <tr>
-        <td><div class="user-cell"><div class="user-avatar">${w.initials}</div><div class="user-name">${w.name}</div></div></td>
+        <td><div class="user-cell"><div class="user-avatar">${esc(w.initials)}</div><div class="user-name">${esc(w.name)}</div></div></td>
         <td><b>${w.amount.toLocaleString()} FCFA</b></td>
-        <td>${w.phone}</td><td>${w.provider}</td><td>${w.date}</td><td>${w.completedDate || '—'}</td>
+        <td>${esc(w.phone)}</td><td>${w.provider}</td><td>${w.date}</td><td>${w.completedDate || '—'}</td>
       </tr>
     `).join('');
 
@@ -1657,7 +1667,7 @@ async function renderWithdrawals() {
     : completed.map(w => `
       <div class="m-card">
         <div class="m-card-top">
-          <div class="m-card-user"><div class="user-avatar">${w.initials}</div><div><div class="m-card-name">${w.name}</div><div class="m-card-sub">${w.date}</div></div></div>
+          <div class="m-card-user"><div class="user-avatar">${esc(w.initials)}</div><div><div class="m-card-name">${esc(w.name)}</div><div class="m-card-sub">${w.date}</div></div></div>
           <span class="chip completed">Done</span>
         </div>
         <div class="m-card-meta">
@@ -1773,17 +1783,17 @@ function paintPayments(rows){
 
   document.getElementById('payments-table-body').innerHTML = rows.map(t => `
     <tr>
-      <td><div class="user-cell"><div class="user-avatar">${t.initials}</div><div class="user-name">${t.name}</div></div></td>
+      <td><div class="user-cell"><div class="user-avatar">${esc(t.initials)}</div><div class="user-name">${esc(t.name)}</div></div></td>
       <td><b>${t.amount.toLocaleString()} FCFA</b></td>
-      <td>${t.plan}${t.sub ? `<div style="font-size:11px;color:var(--slate-400);">${t.sub}</div>` : ''}</td>
+      <td>${esc(t.plan)}${t.sub ? `<div style="font-size:11px;color:var(--slate-400);">${esc(t.sub)}</div>` : ''}</td>
       <td>${t.date}</td><td>${statusChip(t.status)}</td>
     </tr>
   `).join('');
 
   document.getElementById('payments-mobile-list').innerHTML = rows.map(t => `
     <div class="m-card">
-      <div class="m-card-top"><div class="m-card-user"><div class="user-avatar">${t.initials}</div><div><div class="m-card-name">${t.name}</div><div class="m-card-sub">${t.date}</div></div></div>${statusChip(t.status)}</div>
-      <div class="m-card-meta"><div class="m-meta-item">Amount <span>${t.amount.toLocaleString()} FCFA</span></div><div class="m-meta-item">Plan <span>${t.plan}</span></div></div>
+      <div class="m-card-top"><div class="m-card-user"><div class="user-avatar">${esc(t.initials)}</div><div><div class="m-card-name">${esc(t.name)}</div><div class="m-card-sub">${t.date}</div></div></div>${statusChip(t.status)}</div>
+      <div class="m-card-meta"><div class="m-meta-item">Amount <span>${t.amount.toLocaleString()} FCFA</span></div><div class="m-meta-item">Plan <span>${esc(t.plan)}</span></div></div>
     </div>
   `).join('');
 }
@@ -1827,8 +1837,8 @@ function paintQuestions(rows){
 
   document.getElementById('questions-table-body').innerHTML = rows.map(q => `
     <tr>
-      <td><b style="color:var(--slate-900);">${q.title}</b></td>
-      <td>${q.school || '—'}</td><td>${q.department || '—'}</td><td>${q.semester || '—'}</td><td>${q.level || '—'}</td>
+      <td><b style="color:var(--slate-900);">${esc(q.title)}</b></td>
+      <td>${esc(q.school || '—')}</td><td>${esc(q.department || '—')}</td><td>${esc(q.semester || '—')}</td><td>${esc(q.level || '—')}</td>
       <td>${typeChip(q)}</td>
       <td><button class="btn btn-ghost btn-sm" onclick="openEditQuestion('${q.id}')">Edit</button><button class="btn btn-sm btn-red" style="margin-left:4px;" onclick="confirmDeleteQuestion('${q.id}')">Delete</button></td>
     </tr>
@@ -1837,10 +1847,10 @@ function paintQuestions(rows){
   document.getElementById('questions-mobile-list').innerHTML = rows.map(q => `
     <div class="m-card">
       <div class="m-card-top">
-        <div style="flex:1;min-width:0;"><div class="m-card-name">${q.title}</div><div class="m-card-sub">${q.school || '—'} · ${q.department || '—'} · L${q.level || '—'}</div></div>
+        <div style="flex:1;min-width:0;"><div class="m-card-name">${esc(q.title)}</div><div class="m-card-sub">${esc(q.school || '—')} · ${esc(q.department || '—')} · L${esc(q.level || '—')}</div></div>
         ${typeChip(q)}
       </div>
-      <div class="m-card-meta"><div class="m-meta-item">Semester <span>${q.semester || '—'}</span></div></div>
+      <div class="m-card-meta"><div class="m-meta-item">Semester <span>${esc(q.semester || '—')}</span></div></div>
       <div class="m-card-actions">
         <button class="btn btn-ghost btn-sm" style="flex:1;" onclick="openEditQuestion('${q.id}')">Edit</button>
         <button class="btn btn-sm btn-red" style="flex:1;" onclick="confirmDeleteQuestion('${q.id}')">Delete</button>
