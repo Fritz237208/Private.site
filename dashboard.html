@@ -3241,6 +3241,7 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.min.js"></script>
+<script src="shared/app-common.js"></script>
 <script>
 /* ============================================================
    DATA LAYER — simulates data that would come from a backend /
@@ -3421,33 +3422,6 @@ function wait(ms){ return new Promise(resolve => setTimeout(resolve, ms)); }
      • Project URL  → SUPABASE_URL
      • anon / public key → SUPABASE_ANON_KEY
    ============================================================ */
-const SUPABASE_URL      = 'https://holrvftsfzacydkoxagd.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_XPEr2Xz5yeB3DI3FX_KORQ_XiqzvH_o';
-
-/* ============================================================
-   SUPABASE CLIENT — uncomment once the SDK script tag is added
-   ------------------------------------------------------------
-   Add this line just before this script block in the HTML:
-   [script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.min.js"][/script]
-
-   Then uncomment the line below:
-    ============================================================ */
-
-
-/* Auth storage that honours "Remember me": when the flag is '0' the login lives
-   only in sessionStorage (gone when the tab/browser closes); otherwise it is
-   kept in localStorage exactly as before. Existing logins keep working. */
-const pvAuthStorage = {
-  _persist(){ try { return localStorage.getItem('pv_remember') !== '0'; } catch(e){ return true; } },
-  getItem(k){ try { return sessionStorage.getItem(k) ?? localStorage.getItem(k); } catch(e){ return null; } },
-  setItem(k,v){
-    try {
-      if (this._persist()) { localStorage.setItem(k,v); sessionStorage.removeItem(k); }
-      else { sessionStorage.setItem(k,v); localStorage.removeItem(k); }
-    } catch(e){}
-  },
-  removeItem(k){ try { localStorage.removeItem(k); sessionStorage.removeItem(k); } catch(e){} }
-};
 var supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { storage: pvAuthStorage } });
 
 /* ============================================================
@@ -3587,6 +3561,7 @@ const AUTH_URL = 'authentication.html';
    uncomment the Supabase block directly above it.
    ============================================================ */
 const db = {
+  ...makeSchoolsApi(supabase),
 
   /* ----------------------------------------------------------
      AUTH
@@ -3607,26 +3582,6 @@ const db = {
   /* ----------------------------------------------------------
      LOOKUP / REFERENCE DATA
   ---------------------------------------------------------- */
-
-  async getSchools(){
-    const { data, error } = await supabase
-      .from('schools')
-      .select('id, name')
-      .order('name');
-    if (error) throw error;
-    return data; // [{ id, name }, ...]
-  },
-
-  async getDepartmentsBySchool(schoolId){
-    if (!schoolId) return [];
-    const { data, error } = await supabase
-      .from('departments')
-      .select('id, name')
-      .eq('school_id', schoolId)
-      .order('name');
-    if (error) throw error;
-    return data;
-  },
 
   /* ----------------------------------------------------------
      PAST QUESTIONS
@@ -6139,7 +6094,8 @@ function wdSetStep(n){
   });
 }
 function wdValidateCameroonMomo(phone){
-  return /^(650|651|652|653|654|670|671|672|673|674|675|676|677|678|679|680|681|682|683|684|690|691|692|693|694|695|696|697|698|699)\d{6}$/.test(phone);
+  // Prefix ranges now live in one place: shared/app-common.js (CameroonMomo).
+  return CameroonMomo.isValidNumber(phone);
 }
 function wdGoToConfirm(){
   let valid = true;
