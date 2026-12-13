@@ -1206,15 +1206,15 @@ const db = {
   },
 
   async getReferralContext(userId){
-    // Earnings-to-date and amount already withdrawn, for the confirmation modal
-    const { data: refs } = await supabase
-      .from('referrals').select('earned').eq('referrer_id', userId).gt('earned', 0);
-    const earnings = (refs || []).reduce((sum, r) => sum + r.earned, 0);
-
-    const { data: paid } = await supabase
-      .from('payment_transactions').select('amount')
-      .eq('user_id', userId).eq('type', 'withdrawal').eq('status', 'successful');
-    const prevWithdrawn = (paid || []).reduce((sum, r) => sum + r.amount, 0);
+    // Earnings-to-date and amount already withdrawn, for the confirmation modal.
+    // Neither query depends on the other, so run them together.
+    const [refsRes, paidRes] = await Promise.all([
+      supabase.from('referrals').select('earned').eq('referrer_id', userId).gt('earned', 0),
+      supabase.from('payment_transactions').select('amount')
+        .eq('user_id', userId).eq('type', 'withdrawal').eq('status', 'successful'),
+    ]);
+    const earnings = (refsRes.data || []).reduce((sum, r) => sum + r.earned, 0);
+    const prevWithdrawn = (paidRes.data || []).reduce((sum, r) => sum + r.amount, 0);
 
     return { earnings, prevWithdrawn };
   },
@@ -1244,36 +1244,37 @@ const db = {
   },
 
   async getDashboardStats(){
-    const { count: totalUsers, error: uErr } = await supabase
-      .from('profiles').select('id', { count: 'exact', head: true });
-    if (uErr) throw uErr;
-
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
 
-    const { data: monthTx, error: mErr } = await supabase
-      .from('payment_transactions')
-      .select('amount')
-      .eq('type', 'subscription').eq('status', 'successful')
-      .gte('created_at', monthStart);
-    if (mErr) throw mErr;
-    const monthRevenue = monthTx.reduce((s, t) => s + t.amount, 0);
+    // These four queries don't depend on each other, so run them together
+    // instead of waiting for each one before starting the next — this was
+    // the main cause of the admin panel feeling slow to load.
+    const [usersRes, monthTxRes, activeSubsRes, pendingRes] = await Promise.all([
+      supabase.from('profiles').select('id', { count: 'exact', head: true }),
+      supabase.from('payment_transactions').select('amount')
+        .eq('type', 'subscription').eq('status', 'successful')
+        .gte('created_at', monthStart),
+      supabase.from('payment_transactions').select('user_id, expires_at')
+        .eq('type', 'subscription').eq('status', 'successful'),
+      supabase.from('payment_transactions').select('amount')
+        .eq('type', 'withdrawal').eq('status', 'pending'),
+    ]);
 
-    const { data: activeSubs, error: sErr } = await supabase
-      .from('payment_transactions')
-      .select('user_id, expires_at')
-      .eq('type', 'subscription').eq('status', 'successful');
-    if (sErr) throw sErr;
+    if (usersRes.error) throw usersRes.error;
+    if (monthTxRes.error) throw monthTxRes.error;
+    if (activeSubsRes.error) throw activeSubsRes.error;
+    if (pendingRes.error) throw pendingRes.error;
+
+    const totalUsers = usersRes.count;
+    const monthRevenue = monthTxRes.data.reduce((s, t) => s + t.amount, 0);
+
     const activeUserIds = new Set();
-    activeSubs.forEach(s => {
+    activeSubsRes.data.forEach(s => {
       if (!s.expires_at || new Date(s.expires_at) > now) activeUserIds.add(s.user_id);
     });
 
-    const { data: pending, error: pErr } = await supabase
-      .from('payment_transactions')
-      .select('amount')
-      .eq('type', 'withdrawal').eq('status', 'pending');
-    if (pErr) throw pErr;
+    const pending = pendingRes.data;
     const pendingTotal = pending.reduce((s, t) => s + t.amount, 0);
 
     return {
@@ -1376,22 +1377,27 @@ const db = {
   },
 
   async getUserDetail(userId){
-    const { data: profile, error: pErr } = await supabase
-      .from('profiles').select('*').eq('id', userId).single();
-    if (pErr) throw pErr;
+    // None of these four lookups depend on each other, so run them together
+    // instead of one after another.
+    const [profileRes, subsRes, referralCtx, referralCountRes] = await Promise.all([
+      supabase.from('profiles').select('*').eq('id', userId).single(),
+      supabase.from('payment_transactions').select('expires_at')
+        .eq('user_id', userId).eq('type', 'subscription').eq('status', 'successful'),
+      this.getReferralContext(userId),
+      supabase.from('referrals').select('id', { count: 'exact', head: true }).eq('referrer_id', userId),
+    ]);
 
-    const { data: subs } = await supabase
-      .from('payment_transactions').select('expires_at')
-      .eq('user_id', userId).eq('type', 'subscription').eq('status', 'successful');
+    if (profileRes.error) throw profileRes.error;
+    const profile = profileRes.data;
+
+    const subs = subsRes.data;
     const now = new Date();
     const active = (subs || []).some(s => !s.expires_at || new Date(s.expires_at) > now);
     const soonestExpiry = (subs || [])
       .map(s => s.expires_at).filter(Boolean).sort().pop();
 
-    const { earnings, prevWithdrawn } = await this.getReferralContext(userId);
-
-    const { count: referralCount } = await supabase
-      .from('referrals').select('id', { count: 'exact', head: true }).eq('referrer_id', userId);
+    const { earnings, prevWithdrawn } = referralCtx;
+    const referralCount = referralCountRes.count;
 
     return {
       profile,
