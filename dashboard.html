@@ -3574,7 +3574,11 @@ const db = {
   },
 
   async signOut(){
-    const { error } = await supabase.auth.signOut();
+    // scope: 'local' clears the session on this device immediately,
+    // without waiting on a network round-trip to revoke it server-side.
+    // Using the default ('global') scope meant a flaky connection could
+    // leave the local session in place even after "signing out".
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
     if (error) throw error;
     return true;
   },

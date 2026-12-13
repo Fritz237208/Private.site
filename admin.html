@@ -469,7 +469,6 @@
   }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.min.js"></script>
-<script src="../shared/app-common.js"></script>
 </head>
 <body>
 
@@ -905,7 +904,17 @@
    SUPABASE SETUP
    Same project as the student dashboard — same URL/anon key.
    ============================================================ */
+const SUPABASE_URL      = 'https://holrvftsfzacydkoxagd.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_XPEr2Xz5yeB3DI3FX_KORQ_XiqzvH_o';
 var supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+/* Escape text before it goes into innerHTML templates (stops stored XSS from
+   user-controlled fields such as full_name / momo_name). */
+function esc(v){
+  return String(v == null ? '' : v)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
 
 /* Login now happens directly on this page (see access-gate below) —
    no more redirecting out to a separate authentication.html. */
@@ -927,7 +936,9 @@ async function checkAdminAndEnter(session){
     .single();
 
   if (error || !profile || !profile.is_admin) {
-    await supabase.auth.signOut();
+    // scope: 'local' clears the session on this device immediately,
+    // without depending on a network round-trip to the server.
+    await supabase.auth.signOut({ scope: 'local' });
     return false;
   }
 
@@ -1093,7 +1104,19 @@ async function deleteFromR2(key){
 }
 
 const db = {
-  ...makeSchoolsApi(supabase),
+  async getSchools(){
+    const { data, error } = await supabase.from('schools').select('id, name').order('name');
+    if (error) throw error;
+    return data; // [{ id, name }, ...]
+  },
+
+  async getDepartmentsBySchool(schoolId){
+    if (!schoolId) return [];
+    const { data, error } = await supabase
+      .from('departments').select('id, name').eq('school_id', schoolId).order('name');
+    if (error) throw error;
+    return data;
+  },
 
   async getUsers({ limit, offset, search } = {}){
     let query = supabase
@@ -1137,7 +1160,7 @@ const db = {
         phone: p.phone || '—',
         joined: p.joined || '—',
         plan: sub ? 'pro' : 'free',
-        subEnds: sub === 'lifetime' ? 'Lifetime' : (sub ? formatDateGB(sub) : '—')
+        subEnds: sub === 'lifetime' ? 'Lifetime' : (sub ? new Date(sub).toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' }) : '—')
       };
     });
     return { rows, total: count || 0 };
@@ -1162,8 +1185,11 @@ const db = {
 
     return data.map(t => {
       const digits = (t.momo_phone || '').replace(/\D/g, '');
-      // Prefix ranges now live in one place: shared/app-common.js (CameroonMomo).
-      const provider = CameroonMomo.detectProvider(digits);
+      // Same prefix groups used by the student-facing withdrawal form's
+      // wdValidateCameroonMomo(): 650-654/670-679/680-684 = MTN, 690-699 = Orange.
+      let provider = 'Unknown';
+      if (/^69\d/.test(digits)) provider = 'Orange Money';
+      else if (/^(65[0-4]|67\d|68[0-4])/.test(digits)) provider = 'MTN MoMo';
 
       const profile = profilesById[t.user_id];
       return {
@@ -1174,9 +1200,9 @@ const db = {
         phone: t.momo_phone || '—',
         provider,
         amount: t.amount,
-        date: formatDateGB(t.created_at),
+        date: new Date(t.created_at).toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' }),
         status: t.status === 'successful' ? 'completed' : t.status,
-        completedDate: t.status === 'successful' ? formatDateGB(t.created_at) : null
+        completedDate: t.status === 'successful' ? new Date(t.created_at).toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' }) : null
       };
     });
   },
@@ -1292,7 +1318,7 @@ const db = {
         amount: t.amount,
         plan: t.title || 'Subscription',
         sub: t.sub || '',
-        date: formatDateGB(t.created_at),
+        date: new Date(t.created_at).toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' }),
         status: t.status
       };
     });
@@ -1378,7 +1404,7 @@ const db = {
     return {
       profile,
       plan: active ? 'pro' : 'free',
-      subEnds: !active ? '—' : (soonestExpiry ? formatDateGB(soonestExpiry) : 'Lifetime'),
+      subEnds: !active ? '—' : (soonestExpiry ? new Date(soonestExpiry).toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' }) : 'Lifetime'),
       earnings, prevWithdrawn,
       referralCount: referralCount || 0
     };
